@@ -7,4 +7,4 @@ __pycache__/
 .env
 outputs/models/*.pt
 outputs/models/*.keras
-outputs/models/*.joblib
+outputs/preds/*.npz

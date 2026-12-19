@@ -1,0 +1,13 @@
+locality,typical_price_lakh,delta_per_100_sqft,delta_per_1_bhk,delta_per_1_km_metro
+Shivajinagar,111.76,8.94,2.91,-2.13
+Viman Nagar,106.21,8.02,2.24,-1.77
+Baner,105.61,8.13,2.4,-1.67
+Kothrud,104.65,7.65,2.05,-1.56
+Aundh,104.06,8.16,2.06,-1.78
+Kharadi,96.67,7.39,1.85,-1.29
+Hinjewadi,92.99,6.95,1.77,-0.48
+Wakad,86.67,7.49,2.06,-0.42
+Hadapsar,76.29,5.67,1.41,-0.14
+Pimpri,69.18,7.65,1.0,-0.25
+Katraj,66.52,7.11,0.97,-0.17
+Undri,62.07,6.03,0.77,-0.04
