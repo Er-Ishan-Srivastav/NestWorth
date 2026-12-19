@@ -1,3 +1,4 @@
+import json
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
@@ -5,10 +6,11 @@ from sklearn.base import BaseEstimator, TransformerMixin
 from sklearn.compose import ColumnTransformer
 from sklearn.ensemble import (
     HistGradientBoostingRegressor, HistGradientBoostingClassifier,
-    AdaBoostClassifier, ExtraTreesRegressor, ExtraTreesClassifier
+    AdaBoostClassifier,
 )
 from sklearn.impute import SimpleImputer
-from sklearn.linear_model import Ridge, RidgeCV, LogisticRegression
+from sklearn.linear_model import RidgeCV, LogisticRegression
+from sklearn.metrics import confusion_matrix
 from sklearn.neural_network import MLPRegressor, MLPClassifier
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler, PolynomialFeatures, SplineTransformer
@@ -16,7 +18,7 @@ from sklearn.tree import DecisionTreeClassifier
 from xgboost import XGBRegressor, XGBClassifier
 
 from src.config import OUTPUT_DIR, SEED, ID_COL, TARGET_REG, TARGET_CLF
-from src.cv_utils import load_data, get_folds
+from src.cv_utils import load_data, get_folds, RESULTS_DIR, PREDS_DIR
 from src.metrics import regression_metrics, classification_metrics, leaderboard_score
 
 PRIME_LOCS = {"Shivajinagar", "Viman Nagar", "Baner", "Aundh", "Kothrud", "Kharadi"}
@@ -25,7 +27,7 @@ GRADE_MAP = {"C": 0, "B": 1, "A": 2}
 
 
 class EnhancedDomainEngineer(BaseEstimator, TransformerMixin):
-    """Leak-free v2 feature engineer capturing exact non-linear Pune housing structure."""
+    """Leak-free V2 feature engineer fitted strictly inside each training fold."""
     def __init__(self, smoothing=5.0):
         self.smoothing = smoothing
 
@@ -47,7 +49,6 @@ class EnhancedDomainEngineer(BaseEstimator, TransformerMixin):
         target_p = price_lakh if price_lakh is not None else y
         if target_p is not None:
             tp = np.asarray(target_p, dtype=float)
-            # Exclude typo rows when estimating clean locality price-per-sqft!
             ok = (typo.values == 0)
             ppsf = (tp[ok] * 1e5) / np.clip(clean_area.values[ok], 1.0, None)
             self.global_ppsf_ = float(np.median(ppsf))
@@ -81,7 +82,6 @@ class EnhancedDomainEngineer(BaseEstimator, TransformerMixin):
         df["grade_ord"] = df["builder_grade"].map(GRADE_MAP).fillna(1)
         df["is_grade_a"] = (df["builder_grade"] == "A").astype(int)
 
-        # Discovered non-linear signals for sold_30d & price_lakh
         df["is_2bhk"] = (df["bhk"] == 2).astype(int)
         df["is_4bhk"] = (df["bhk"] == 4).astype(int)
         df["is_old_gt25"] = (df["age_years"] > 25).astype(int)
@@ -94,7 +94,6 @@ class EnhancedDomainEngineer(BaseEstimator, TransformerMixin):
         df["log_metro"] = np.log1p(df["metro_km"])
         df["log_age"] = np.log1p(df["age_years"])
 
-        # Locality pricing & tier signals
         df["loc_ppsf"] = df["locality"].map(self.loc_ppsf_).fillna(self.global_ppsf_)
         df["loc_med_price"] = df["locality"].map(self.loc_med_price_).fillna(self.global_med_price_)
         df["est_base_price"] = (df["loc_ppsf"] * clean_area) / 1e5
@@ -108,7 +107,6 @@ class EnhancedDomainEngineer(BaseEstimator, TransformerMixin):
         df["est_price_x_grade"] = df["est_base_price"] * df["grade_ord"]
         df["est_price_x_age"] = df["est_base_price"] * df["age_years"] / 10.0
 
-        # Categorical versions for exact discrete effects (BHK & Month!)
         df["bhk_cat"] = df["bhk"].astype(str)
         df["month_cat"] = df["listing_month"].astype(str)
         return df.drop(columns=["area_sqft", "school_rating"], errors="ignore")
@@ -140,7 +138,6 @@ def make_reg_matrices(df_tr, df_va, df_te):
         ("rest", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]), POLY_REST),
         ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CAT_V2),
     ])
-    # Also include exact locality x area_clean & locality x metro_km interactions!
     loc_ohe = OneHotEncoder(handle_unknown="ignore", sparse_output=False)
     L_tr = loc_ohe.fit_transform(df_tr[["locality"]])
     L_va = loc_ohe.transform(df_va[["locality"]])
@@ -169,6 +166,33 @@ def make_tree_matrices(df_tr, df_va, df_te, scale=False):
     return ct.fit_transform(df_tr), ct.transform(df_va), ct.transform(df_te)
 
 
+def make_spline_matrices(df_tr, df_va, df_te):
+    ct_sp = ColumnTransformer([
+        ("sp", Pipeline([
+            ("imp", SimpleImputer(strategy="median")),
+            ("sc", StandardScaler()),
+            ("sp", SplineTransformer(n_knots=5, degree=3)),
+        ]), ["area_clean", "age_years", "metro_km", "amenities_score", "school_filled", "floor_ratio", "est_base_price"]),
+        ("num", Pipeline([
+            ("imp", SimpleImputer(strategy="median")),
+            ("sc", StandardScaler()),
+        ]), ["is_2bhk", "is_4bhk", "is_old_gt25", "is_festive_month", "is_slow_month",
+             "is_prime_loc", "is_furnished", "is_grade_a", "metro_x_prime", "parking_slots"]),
+        ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CAT_V2),
+    ])
+    return ct_sp.fit_transform(df_tr), ct_sp.transform(df_va), ct_sp.transform(df_te)
+
+
+def wilson_ci(successes, n, z=1.96):
+    if n == 0:
+        return 0.0, 0.0
+    p = successes / n
+    denom = 1.0 + (z ** 2) / n
+    center = (p + (z ** 2) / (2 * n)) / denom
+    margin = (z * np.sqrt((p * (1 - p) + (z ** 2) / (4 * n)) / n)) / denom
+    return float(max(0.0, center - margin)), float(min(1.0, center + margin))
+
+
 def main():
     train, test, X, y_reg, y_clf, X_test = load_data()
     folds = get_folds(X, y_clf)
@@ -176,13 +200,24 @@ def main():
     bhk_med = X.groupby("bhk")["area_sqft"].median()
     clean_mask = (X["area_sqft"] <= 3.5 * X["bhk"].map(bhk_med)).values
 
-    # Containers for regression models (trained strictly on clean train-fold rows vs full train-fold)
-    reg_names = ["Poly2+LocInter (clean-train)", "Poly2+LocInter (full-train)", "XGB_reg (clean-train)", "HistGB_reg (clean-train)", "MLP_reg (clean-train)"]
+    reg_names = [
+        "Poly2+LocInter (clean-train)",
+        "Poly2+LocInter (full-train)",
+        "XGB_reg (clean-train)",
+        "HistGB_reg (clean-train)",
+        "MLP_reg (clean-train)",
+    ]
     oof_reg = {k: np.zeros(len(X)) for k in reg_names}
     test_reg = {k: np.zeros(len(X_test)) for k in reg_names}
 
-    # Containers for classification models
-    clf_names = ["LogReg_v2 (L2)", "LogReg_v2 (Spline+L2)", "XGB_clf_v2", "HistGB_clf_v2", "AdaBoost_clf_v2", "MLP_clf_v2"]
+    clf_names = [
+        "LogReg_v2 (L2)",
+        "LogReg_v2 (Spline+L2)",
+        "XGB_clf_v2",
+        "HistGB_clf_v2",
+        "AdaBoost_clf_v2",
+        "MLP_clf_v2",
+    ]
     oof_clf = {k: np.zeros(len(X)) for k in clf_names}
     test_clf = {k: np.zeros(len(X_test)) for k in clf_names}
 
@@ -190,7 +225,6 @@ def main():
         X_tr_raw, X_va_raw = X.iloc[tr_idx], X.iloc[va_idx]
         yr_tr, yc_tr = y_reg[tr_idx], y_clf[tr_idx]
 
-        # Clean-only subset inside training fold (strictly by train-fold BHK median rule!)
         tr_bhk_m = X_tr_raw.groupby("bhk")["area_sqft"].median()
         tr_ok = (X_tr_raw["area_sqft"].values <= 3.5 * X_tr_raw["bhk"].map(tr_bhk_m).values)
         X_tr_clean, yr_tr_clean = X_tr_raw.iloc[tr_ok], yr_tr[tr_ok]
@@ -201,7 +235,7 @@ def main():
         df_va = eng.transform(X_va_raw)
         df_te = eng.transform(X_test)
 
-        # --- REGRESSION ---
+        # --- BASE REGRESSION MODELS ---
         Xtr_pc, Xva_pc, Xte_pc = make_reg_matrices(df_tr_clean, df_va, df_te)
         m_pc = RidgeCV(alphas=np.logspace(0, 3, 25)).fit(Xtr_pc, yr_tr_clean)
         oof_reg["Poly2+LocInter (clean-train)"][va_idx] = np.clip(m_pc.predict(Xva_pc), 5, None)
@@ -236,25 +270,15 @@ def main():
         oof_reg["MLP_reg (clean-train)"][va_idx] = np.clip(m_mr.predict(Xva_sc), 5, None)
         test_reg["MLP_reg (clean-train)"] += np.clip(m_mr.predict(Xte_sc), 5, None) / len(folds)
 
-        # --- CLASSIFICATION (uses clean engineered features + newly discovered BHK/Month/Age>25) ---
+        # --- BASE CLASSIFICATION MODELS ---
         Xtr_cs, Xva_cs, Xte_cs = make_tree_matrices(df_tr_full, df_va, df_te, scale=True)
         Xtr_ct, Xva_ct, Xte_ct = make_tree_matrices(df_tr_full, df_va, df_te, scale=False)
+        Xtr_sp, Xva_sp, Xte_sp = make_spline_matrices(df_tr_full, df_va, df_te)
 
         m_lr = LogisticRegression(max_iter=2000).fit(Xtr_cs, yc_tr)
         oof_clf["LogReg_v2 (L2)"][va_idx] = m_lr.predict_proba(Xva_cs)[:, 1]
         test_clf["LogReg_v2 (L2)"] += m_lr.predict_proba(Xte_cs)[:, 1] / len(folds)
 
-        # Spline-enhanced Logistic Regression (captures smooth non-linearities cleanly!)
-        ct_sp = ColumnTransformer([
-            ("sp", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler()), ("sp", SplineTransformer(n_knots=5, degree=3))]),
-             ["area_clean", "age_years", "metro_km", "amenities_score", "school_filled", "floor_ratio", "est_base_price"]),
-            ("num", Pipeline([("imp", SimpleImputer(strategy="median")), ("sc", StandardScaler())]),
-             ["is_2bhk", "is_4bhk", "is_old_gt25", "is_festive_month", "is_slow_month", "is_prime_loc", "is_furnished", "is_grade_a", "metro_x_prime", "parking_slots"]),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), CAT_V2),
-        ])
-        Xtr_sp = ct_sp.fit_transform(df_tr_full)
-        Xva_sp = ct_sp.transform(df_va)
-        Xte_sp = ct_sp.transform(df_te)
         m_lr_sp = LogisticRegression(max_iter=2000).fit(Xtr_sp, yc_tr)
         oof_clf["LogReg_v2 (Spline+L2)"][va_idx] = m_lr_sp.predict_proba(Xva_sp)[:, 1]
         test_clf["LogReg_v2 (Spline+L2)"] += m_lr_sp.predict_proba(Xte_sp)[:, 1] / len(folds)
@@ -288,70 +312,235 @@ def main():
         oof_clf["MLP_clf_v2"][va_idx] = m_mc.predict_proba(Xva_cs)[:, 1]
         test_clf["MLP_clf_v2"] += m_mc.predict_proba(Xte_cs)[:, 1] / len(folds)
 
-    print("=== V2 REGRESSION (CLEAN-LISTING OOF = MATCHING CLEAN TEST.CSV) ===")
-    for k in reg_names:
-        mc = regression_metrics(y_reg[clean_mask], oof_reg[k][clean_mask])
-        ma = regression_metrics(y_reg, oof_reg[k])
-        print(f"{k:32s} | Clean R2={mc['R2']:.4f} (RMSE={mc['RMSE']:.2f}, MAE={mc['MAE']:.2f}) | All R2={ma['R2']:.4f}")
-
-    # Optimal fold-safe regression blend on clean rows
+    # =========================================================================
+    # NESTED / CROSS-FITTED ENSEMBLE WEIGHTS, THRESHOLD & INTERVAL CALIBRATION
+    # Weights, thresholds, and 80% quantiles are fitted strictly on inner 4 folds
+    # and evaluated on the untouched outer fold (eliminating OOF selection optimism).
+    # =========================================================================
     r_mat_oof = np.column_stack([oof_reg[k] for k in reg_names])
     r_mat_test = np.column_stack([test_reg[k] for k in reg_names])
-    res_r = minimize(
-        lambda w: float(np.mean((y_reg[clean_mask] - r_mat_oof[clean_mask] @ w) ** 2)),
-        np.ones(len(reg_names)) / len(reg_names),
-        bounds=[(0, 1)] * len(reg_names),
-        constraints={"type": "eq", "fun": lambda w: np.sum(w) - 1.0},
-    )
-    wr = res_r.x / np.sum(res_r.x)
-    blend_oof_r = r_mat_oof @ wr
-    blend_test_r = r_mat_test @ wr
-    mc_b = regression_metrics(y_reg[clean_mask], blend_oof_r[clean_mask])
-    print(f"\n>>> V2 REG BLEND                 | Clean R2={mc_b['R2']:.4f} (RMSE={mc_b['RMSE']:.2f}, MAE={mc_b['MAE']:.2f})")
-    print("    Weights:", {k: round(float(v), 3) for k, v in zip(reg_names, wr)})
-
-    print("\n=== V2 CLASSIFICATION (ALL 4,000 OOF ROWS) ===")
-    for k in clf_names:
-        m = classification_metrics(y_clf, oof_clf[k])
-        print(f"{k:32s} | AUC={m['ROC_AUC']:.4f} | Gini={m['Gini']:.4f} | F1={m['F1']:.4f} | Acc={m['Accuracy']:.4f}")
-
-    # Rank/logit-average blend for classification (maximizes AUC cleanly)
     c_mat_oof = np.column_stack([oof_clf[k] for k in clf_names])
     c_mat_test = np.column_stack([test_clf[k] for k in clf_names])
-    # Optimize log-loss (proper scoring rule closely aligned with AUC, smooth & zero overfitting)
+
+    nested_oof_r = np.zeros(len(X))
+    nested_test_r = np.zeros(len(X_test))
+    nested_oof_c = np.zeros(len(X))
+    nested_test_c = np.zeros(len(X_test))
+
+    fold_reg_weights, fold_clf_weights = [], []
+    fold_reg_clean_metrics, fold_clf_metrics = [], []
+    fold_thresholds, fold_q80s = [], []
+
+    untouched_badge_pred = np.zeros(len(X), dtype=int)
+    untouched_covered = np.zeros(len(X), dtype=bool)
     eps = 1e-6
-    def logloss_fn(w):
-        p = np.clip(c_mat_oof @ w, eps, 1 - eps)
-        return float(-np.mean(y_clf * np.log(p) + (1 - y_clf) * np.log(1 - p)))
 
-    res_c = minimize(
-        logloss_fn,
-        np.ones(len(clf_names)) / len(clf_names),
-        bounds=[(0, 1)] * len(clf_names),
-        constraints={"type": "eq", "fun": lambda w: np.sum(w) - 1.0},
+    for fold, (tr_idx, va_idx) in enumerate(folds, 1):
+        tr_clean = tr_idx[clean_mask[tr_idx]]
+        va_clean = va_idx[clean_mask[va_idx]]
+
+        # 1. Fit regression ensemble weights strictly on inner training partition
+        res_r = minimize(
+            lambda w: float(np.mean((y_reg[tr_clean] - r_mat_oof[tr_clean] @ w) ** 2)),
+            np.ones(len(reg_names)) / len(reg_names),
+            bounds=[(0.0, 1.0)] * len(reg_names),
+            constraints={"type": "eq", "fun": lambda w: np.sum(w) - 1.0},
+        )
+        wr = res_r.x / np.sum(res_r.x)
+        fold_reg_weights.append(wr)
+
+        pred_tr_r = np.clip(r_mat_oof[tr_clean] @ wr, 5.0, None)
+        pred_va_r = np.clip(r_mat_oof[va_idx] @ wr, 5.0, None)
+        nested_oof_r[va_idx] = pred_va_r
+        nested_test_r += np.clip(r_mat_test @ wr, 5.0, None) / len(folds)
+        fold_reg_clean_metrics.append(regression_metrics(y_reg[va_clean], nested_oof_r[va_clean]))
+
+        # 2. Fit empirical 80% relative interval strictly on inner training partition, evaluate on untouched outer fold
+        rel_err_tr = np.abs(y_reg[tr_clean] - pred_tr_r) / np.clip(pred_tr_r, 1.0, None)
+        q80_f = float(np.percentile(rel_err_tr, 80))
+        fold_q80s.append(q80_f)
+        va_rel_err = np.abs(y_reg[va_idx] - pred_va_r) / np.clip(pred_va_r, 1.0, None)
+        untouched_covered[va_idx] = va_rel_err <= q80_f
+
+        # 3. Fit classification ensemble weights strictly on inner training partition (log-loss)
+        def logloss_inner(w):
+            p = np.clip(c_mat_oof[tr_idx] @ w, eps, 1 - eps)
+            return float(-np.mean(y_clf[tr_idx] * np.log(p) + (1 - y_clf[tr_idx]) * np.log(1 - p)))
+
+        res_c = minimize(
+            logloss_inner,
+            np.ones(len(clf_names)) / len(clf_names),
+            bounds=[(0.0, 1.0)] * len(clf_names),
+            constraints={"type": "eq", "fun": lambda w: np.sum(w) - 1.0},
+        )
+        wc = res_c.x / np.sum(res_c.x)
+        fold_clf_weights.append(wc)
+
+        prob_tr_c = np.clip(c_mat_oof[tr_idx] @ wc, 0.0, 1.0)
+        prob_va_c = np.clip(c_mat_oof[va_idx] @ wc, 0.0, 1.0)
+        nested_oof_c[va_idx] = prob_va_c
+        nested_test_c += np.clip(c_mat_test @ wc, 0.0, 1.0) / len(folds)
+        fold_clf_metrics.append(classification_metrics(y_clf[va_idx], prob_va_c))
+
+        # 4. Select business threshold (>=72% precision) on inner partition, apply to untouched outer fold
+        th_f = 0.56
+        for t in np.linspace(0.45, 0.72, 55):
+            if classification_metrics(y_clf[tr_idx], prob_tr_c, threshold=float(t))["Precision"] >= 0.72:
+                th_f = round(float(t), 3)
+                break
+        fold_thresholds.append(th_f)
+        untouched_badge_pred[va_idx] = (prob_va_c >= th_f).astype(int)
+
+    # Summarize cross-fitted weights & metrics
+    mean_wr = np.mean(fold_reg_weights, axis=0)
+    mean_wr = mean_wr / np.sum(mean_wr)
+    mean_wc = np.mean(fold_clf_weights, axis=0)
+    mean_wc = mean_wc / np.sum(mean_wc)
+    mean_q80 = float(np.mean(fold_q80s))
+    mean_th = round(float(np.mean(fold_thresholds)), 3)
+
+    reg_w_map = {k: round(float(v), 4) for k, v in zip(reg_names, mean_wr)}
+    clf_w_map = {k: round(float(v), 4) for k, v in zip(clf_names, mean_wc)}
+
+    nested_reg_clean_oof = regression_metrics(y_reg[clean_mask], nested_oof_r[clean_mask])
+    nested_clf_oof = classification_metrics(y_clf, nested_oof_c)
+    nested_lb = leaderboard_score(nested_reg_clean_oof["R2"], nested_clf_oof["ROC_AUC"])
+
+    # Untouched-fold threshold operating performance + 95% Wilson CIs
+    tn, fp, fn, tp = confusion_matrix(y_clf, untouched_badge_pred).ravel()
+    op_prec = float(tp / (tp + fp)) if (tp + fp) else 0.0
+    op_rec = float(tp / (tp + fn)) if (tp + fn) else 0.0
+    op_acc = float((tp + tn) / len(y_clf))
+    op_f1 = float(2 * op_prec * op_rec / (op_prec + op_rec)) if (op_prec + op_rec) else 0.0
+    prec_ci = wilson_ci(tp, tp + fp)
+    rec_ci = wilson_ci(tp, tp + fn)
+
+    # Untouched-fold empirical 80% interval coverage (overall + per locality)
+    clean_cov = untouched_covered[clean_mask]
+    overall_cov = float(clean_cov.mean())
+    overall_cov_ci = wilson_ci(int(clean_cov.sum()), int(clean_cov.size))
+    cov_by_loc = {}
+    clean_locs = X.loc[clean_mask, "locality"].values
+    for loc in sorted(X["locality"].unique()):
+        m_loc = clean_locs == loc
+        c_loc = clean_cov[m_loc]
+        ci_l, ci_u = wilson_ci(int(c_loc.sum()), int(c_loc.size))
+        cov_by_loc[loc] = {
+            "n_clean": int(c_loc.size),
+            "coverage": round(float(c_loc.mean()), 4),
+            "ci_95_low": round(ci_l, 4),
+            "ci_95_high": round(ci_u, 4),
+        }
+
+    # Print crisp audit summary
+    print("=== V2 BASE MODELS (5-FOLD OOF) ===")
+    for k in reg_names:
+        mc = regression_metrics(y_reg[clean_mask], oof_reg[k][clean_mask])
+        print(f"  {k:32s} | Clean R2={mc['R2']:.4f} | RMSE={mc['RMSE']:.2f} | MAE={mc['MAE']:.2f}")
+    for k in clf_names:
+        m = classification_metrics(y_clf, oof_clf[k])
+        print(f"  {k:32s} | AUC={m['ROC_AUC']:.4f} | Gini={m['Gini']:.4f} | F1={m['F1']:.4f} | Acc={m['Accuracy']:.4f}")
+
+    def mean_std(mlist, key):
+        vals = [m[key] for m in mlist]
+        return float(np.mean(vals)), float(np.std(vals))
+
+    r2_m, r2_s = mean_std(fold_reg_clean_metrics, "R2")
+    rmse_m, rmse_s = mean_std(fold_reg_clean_metrics, "RMSE")
+    mae_m, mae_s = mean_std(fold_reg_clean_metrics, "MAE")
+    mape_m, mape_s = mean_std(fold_reg_clean_metrics, "MAPE")
+
+    auc_m, auc_s = mean_std(fold_clf_metrics, "ROC_AUC")
+    gini_m, gini_s = mean_std(fold_clf_metrics, "Gini")
+    f1_m, f1_s = mean_std(fold_clf_metrics, "F1")
+    acc_m, acc_s = mean_std(fold_clf_metrics, "Accuracy")
+    prec_m, prec_s = mean_std(fold_clf_metrics, "Precision")
+    rec_m, rec_s = mean_std(fold_clf_metrics, "Recall")
+
+    print("\n=== V2 NESTED / CROSS-FITTED OOF ENSEMBLE PERFORMANCE (ZERO SELECTION OPTIMISM) ===")
+    print(f"  Nested Clean Reg : R2={r2_m:.4f} ± {r2_s:.4f} | RMSE={rmse_m:.2f} ± {rmse_s:.2f} | MAE={mae_m:.2f} ± {mae_s:.2f} | MAPE={mape_m:.2f}%")
+    print(f"  Nested Clf       : AUC={auc_m:.4f} ± {auc_s:.4f} | Gini={gini_m:.4f} ± {gini_s:.4f} | F1@0.50={f1_m:.4f} | Acc={acc_m:.4f}")
+    print(f"  Nested OOF LB    : {nested_lb:.2f}")
+    print(f"  Mean Reg Weights : {reg_w_map}")
+    print(f"  Mean Clf Weights : {clf_w_map}")
+    print("\n=== UNTOUCHED-FOLD THRESHOLD & INTERVAL CALIBRATION AUDIT ===")
+    print(f"  Inner-selected thresholds per fold : {fold_thresholds} (mean={mean_th:.3f})")
+    print(f"  Untouched-fold Operating Precision : {op_prec:.4f} (95% CI: [{prec_ci[0]:.4f}, {prec_ci[1]:.4f}])")
+    print(f"  Untouched-fold Operating Recall    : {op_rec:.4f} (95% CI: [{rec_ci[0]:.4f}, {rec_ci[1]:.4f}]) | F1={op_f1:.4f} | Acc={op_acc:.4f}")
+    print(f"  Inner-selected 80% rel band / fold : {[round(x*100, 2) for x in fold_q80s]}% (mean=±{mean_q80*100:.2f}%)")
+    print(f"  Untouched-fold Overall Coverage    : {overall_cov*100:.2f}% (95% CI: [{overall_cov_ci[0]*100:.2f}%, {overall_cov_ci[1]*100:.2f}%])")
+
+    # Save single source of truth JSON + nested OOF predictions + submission.csv
+    audit_payload = {
+        "reg_model_names": reg_names,
+        "clf_model_names": clf_names,
+        "reg_weights": reg_w_map,
+        "clf_weights": clf_w_map,
+        "fold_reg_weights": [[round(float(x), 4) for x in w] for w in fold_reg_weights],
+        "fold_clf_weights": [[round(float(x), 4) for x in w] for w in fold_clf_weights],
+        "nested_reg_clean_cv": {
+            "R2_mean": r2_m, "R2_std": r2_s,
+            "RMSE_mean": rmse_m, "RMSE_std": rmse_s,
+            "MAE_mean": mae_m, "MAE_std": mae_s,
+            "MAPE_mean": mape_m, "MAPE_std": mape_s,
+            "OOF_R2": nested_reg_clean_oof["R2"],
+            "OOF_RMSE": nested_reg_clean_oof["RMSE"],
+            "OOF_MAE": nested_reg_clean_oof["MAE"],
+        },
+        "nested_clf_cv": {
+            "Accuracy_mean": acc_m, "Accuracy_std": acc_s,
+            "Precision_mean": prec_m, "Precision_std": prec_s,
+            "Recall_mean": rec_m, "Recall_std": rec_s,
+            "F1_mean": f1_m, "F1_std": f1_s,
+            "ROC_AUC_mean": auc_m, "ROC_AUC_std": auc_s,
+            "Gini_mean": gini_m, "Gini_std": gini_s,
+            "OOF_ROC_AUC": nested_clf_oof["ROC_AUC"],
+            "OOF_Gini": nested_clf_oof["Gini"],
+        },
+        "nested_oof_lb": float(nested_lb),
+        "threshold_audit": {
+            "target_precision": 0.72,
+            "fold_thresholds": fold_thresholds,
+            "mean_threshold": mean_th,
+            "untouched_precision": round(op_prec, 4),
+            "untouched_precision_ci95": [round(prec_ci[0], 4), round(prec_ci[1], 4)],
+            "untouched_recall": round(op_rec, 4),
+            "untouched_recall_ci95": [round(rec_ci[0], 4), round(rec_ci[1], 4)],
+            "untouched_f1": round(op_f1, 4),
+            "untouched_accuracy": round(op_acc, 4),
+            "confusion_matrix": {"tn": int(tn), "fp": int(fp), "fn": int(fn), "tp": int(tp)},
+        },
+        "interval_audit": {
+            "nominal_coverage": 0.80,
+            "fold_q80_rel": [round(float(x), 5) for x in fold_q80s],
+            "mean_q80_rel": round(mean_q80, 5),
+            "untouched_overall_coverage": round(overall_cov, 4),
+            "untouched_overall_ci95": [round(overall_cov_ci[0], 4), round(overall_cov_ci[1], 4)],
+            "by_locality": cov_by_loc,
+        },
+        "base_reg_clean_oof": {k: regression_metrics(y_reg[clean_mask], oof_reg[k][clean_mask]) for k in reg_names},
+        "base_clf_oof": {k: classification_metrics(y_clf, oof_clf[k]) for k in clf_names},
+    }
+
+    audit_path = RESULTS_DIR / "v2_validation_audit.json"
+    with open(audit_path, "w", encoding="utf-8") as f:
+        json.dump(audit_payload, f, indent=2)
+
+    np.savez_compressed(
+        PREDS_DIR / "v2_ensemble_preds.npz",
+        oof_reg=nested_oof_r,
+        oof_clf=nested_oof_c,
+        test_reg=nested_test_r,
+        test_clf=nested_test_c,
     )
-    wc = res_c.x / np.sum(res_c.x)
-    blend_oof_c = np.clip(c_mat_oof @ wc, 0, 1)
-    blend_test_c = np.clip(c_mat_test @ wc, 0, 1)
-    mc_c = classification_metrics(y_clf, blend_oof_c)
-    print(f"\n>>> V2 CLF BLEND                 | AUC={mc_c['ROC_AUC']:.4f} | Gini={mc_c['Gini']:.4f} | F1={mc_c['F1']:.4f} | Acc={mc_c['Accuracy']:.4f}")
-    print("    Weights:", {k: round(float(v), 3) for k, v in zip(clf_names, wc)})
-
-    v2_lb = leaderboard_score(mc_b["R2"], mc_c["ROC_AUC"])
-    print(f"\n============================================================")
-    print(f"V1 Clean OOF LB Estimate : 70.78  (Public LB was 73.1)")
-    print(f"V2 Clean OOF LB Estimate : {v2_lb:.2f}  (Delta: {v2_lb - 70.78:+.2f} pts)")
-    print(f"============================================================")
 
     sub = pd.DataFrame({
         ID_COL: test[ID_COL],
-        TARGET_REG: np.clip(blend_test_r, 0, None),
-        TARGET_CLF: np.clip(blend_test_c, 0, 1),
+        TARGET_REG: np.clip(nested_test_r, 0, None),
+        TARGET_CLF: np.clip(nested_test_c, 0, 1),
     })
-    sub.to_csv(OUTPUT_DIR / "submission_v2.csv", index=False)
     sub.to_csv(OUTPUT_DIR / "submission.csv", index=False)
-    np.savez_compressed(OUTPUT_DIR / "preds" / "v2_ensemble_preds.npz", oof_reg=blend_oof_r, oof_clf=blend_oof_c)
-    print(f"Saved outputs/submission.csv & submission_v2.csv -> shape={sub.shape}, nulls={int(sub.isna().sum().sum())}")
+    print(f"\n[Saved] {audit_path}, {PREDS_DIR / 'v2_ensemble_preds.npz'}, and outputs/submission.csv ({sub.shape})")
 
 
 if __name__ == "__main__":

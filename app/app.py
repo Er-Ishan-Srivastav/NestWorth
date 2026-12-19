@@ -388,7 +388,7 @@ with k1:
         <div class="kpi-card">
           <div class="kpi-label">Estimated Fair Market Price</div>
           <div class="kpi-value">₹{pred_price:.1f} Lakh</div>
-          <div class="kpi-sub">80% Calibrated Range: <b>₹{low_p:.1f}L – ₹{high_p:.1f}L</b> (±₹{band:.1f}L)</div>
+          <div class="kpi-sub">Empirical 80% Range: <b>₹{low_p:.1f}L – ₹{high_p:.1f}L</b> (±₹{band:.1f}L · {locality} CV cov: {bundle.get("interval_audit", {}).get("by_locality", {}).get(locality, {}).get("coverage", 0.8)*100:.0f}%)</div>
           <div class="kpi-sub" style="color:#818CF8; font-weight:600;">Implied Rate: ₹{ppsf:,} / sq ft · {locality}</div>
         </div>
         """,
@@ -407,7 +407,7 @@ with k2:
           <div class="kpi-label">30-Day Quick-Sale Verdict</div>
           <div class="kpi-value">{sell_prob * 100:.1f}%</div>
           {badge_html}
-          <div class="kpi-sub" style="font-size:0.8rem; color:#94A3B8;">Badge cutoff calibrated for ≥72% precision on 5-fold CV</div>
+          <div class="kpi-sub" style="font-size:0.8rem; color:#94A3B8;">Untouched-fold precision: {bundle.get("threshold_audit", {}).get("untouched_precision", 0.72)*100:.1f}% (95% CI: {bundle.get("threshold_audit", {}).get("untouched_precision_ci95", [0.69, 0.75])[0]*100:.1f}–{bundle.get("threshold_audit", {}).get("untouched_precision_ci95", [0.69, 0.75])[1]*100:.1f}%)</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -429,7 +429,7 @@ st.write("")
 
 # --- Main Analytical Tabs ---
 tab1, tab2, tab3 = st.tabs([
-    "🔍 Top 3 Price Drivers",
+    "🔍 Top 3 Feature Sensitivities",
     "🎛️ What-If Simulator (+5 Bonus)",
     "🗺️ All-Locality Sensitivity Matrix",
 ])
@@ -438,7 +438,8 @@ with tab1:
     imp_df = explain_single_listing(bundle, input_df)
     top3 = imp_df.head(3)
 
-    st.markdown("#### Top 3 Features That Moved This Flat's Price Most")
+    st.markdown("#### Top 3 Baseline-Relative Feature Sensitivities (Marginal ₹ Lakh Shift)")
+    st.caption("Measured via one-feature-at-a-time perturbation against a 40-listing Pune market reference sample on the live V2 ensemble (baseline-relative sensitivity, distinct from interaction-aware SHAP; see outputs/figures/stage7_shap_explainability.png for global TreeSHAP).")
     dcols = st.columns(3)
     for ui_col, row in zip(dcols, top3.itertuples()):
         is_pos = row.impact_lakh >= 0
@@ -469,8 +470,8 @@ with tab1:
     ))
     fig_imp.add_vline(x=0, line_width=1, line_color="#64748B")
     fig_imp.update_layout(
-        title=f"Feature Attribution Breakdown — {locality} · {bhk} BHK · {area_sqft} sq ft",
-        xaxis_title="Price Impact vs Pune Market Baseline (₹ Lakh)",
+        title=f"Baseline-Relative Feature Sensitivity — {locality} · {bhk} BHK · {area_sqft} sq ft",
+        xaxis_title="Marginal Sensitivity vs Pune Market Reference (₹ Lakh)",
         height=370,
         margin=dict(l=10, r=45, t=42, b=35),
         paper_bgcolor="rgba(0,0,0,0)",

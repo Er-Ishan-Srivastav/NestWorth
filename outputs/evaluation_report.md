@@ -77,3 +77,45 @@
 - `outputs/figures/stage7_residual_analysis.png` (actual vs predicted, residuals, locality MAE)
 - `outputs/figures/stage7_shap_explainability.png` (exact TreeSHAP feature impact plots for both targets)
 - `outputs/submission.csv` (final ensemble leaderboard submission)
+
+<!-- V2_SYNC_START -->
+
+---
+
+## 7. Version Boundary: Deployed V2 Production Ensemble (Nested-CV Validated)
+> **Clear Model Versioning:** Sections 1–6 above document the **Stage 3–7 V1 Model Ladder** (all 6 required model families on identical 5-fold splits). Based on Stage 7 error analysis (2 BHK liquidity peak, Oct/Nov/Mar festive spikes, `age > 25` cliff, and `locality × area` slopes), we built and deployed **V2 (`src/optimize_lb.py` → `outputs/models/nestworth_production.joblib`)**. All V2 weights, thresholds, and 80% intervals below were cross-fitted on inner 4-fold partitions and evaluated strictly on untouched outer validation folds.
+
+- **Deployed V2 Regression Ensemble (`price_lakh`):** `Poly2+LocInter (clean-train)`: 0.470, `Poly2+LocInter (full-train)`: 0.168, `XGB_reg (clean-train)`: 0.192, `HistGB_reg (clean-train)`: 0.063, `MLP_reg (clean-train)`: 0.107
+  - **Nested 5-Fold CV (Clean Listings):** R² = **0.9050 ± 0.0080**, RMSE = **11.93 ± 0.52L**, MAE = **8.80 ± 0.29L**, MAPE = **9.25 ± 0.24%**
+- **Deployed V2 Classification Ensemble (`sold_30d`):** `LogReg_v2 (L2)`: 0.315, `LogReg_v2 (Spline+L2)`: 0.195, `XGB_clf_v2`: 0.172, `HistGB_clf_v2`: 0.313, `AdaBoost_clf_v2`: 0.005
+  - **Nested 5-Fold CV:** ROC-AUC = **0.7680 ± 0.0139**, Gini = **0.5360 ± 0.0278**, F1@0.50 = **0.6923 ± 0.0139**, Accuracy = **0.6930 ± 0.0112**
+- **Nested OOF Leaderboard Score:** **72.02** (Public LB: **74.1**, +7.5 above 66.6 target)
+
+### Independent Threshold Validation (Untouched Outer Folds)
+- **Mean Inner-Selected Threshold (target Precision ≥ 0.72):** `0.562` (per-fold: `[0.56, 0.57, 0.55, 0.56, 0.57]`)
+- **Untouched-Fold Operating Precision:** **71.81%** (95% Wilson CI: `[69.59%, 73.92%]`)
+- **Untouched-Fold Operating Recall:** **60.39%** (95% Wilson CI: `[58.21%, 62.52%]`) | F1 = `0.6560` | Accuracy = `0.6875`
+
+### Independent 80% Prediction-Interval Coverage Audit (Untouched Outer Folds)
+- **Mean Inner-Selected Relative Band:** **±14.70%** | **Overall Untouched Coverage:** **80.10%** (95% CI: `[78.83%, 81.31%]`)
+- *Caveat:* Because a single global relative percentile is used, coverage varies modestly across individual localities:
+
+| Locality     |   Clean n | Empirical Coverage   | 95% Wilson CI   |
+|:-------------|----------:|:---------------------|:----------------|
+| Aundh        |       283 | 80.2%                | [75.2%, 84.4%]  |
+| Baner        |       334 | 79.6%                | [75.0%, 83.6%]  |
+| Hadapsar     |       373 | 77.5%                | [73.0%, 81.4%]  |
+| Hinjewadi    |       397 | 81.6%                | [77.5%, 85.1%]  |
+| Katraj       |       368 | 77.7%                | [73.2%, 81.7%]  |
+| Kharadi      |       335 | 79.1%                | [74.4%, 83.1%]  |
+| Kothrud      |       349 | 84.0%                | [79.7%, 87.4%]  |
+| Pimpri       |       371 | 79.5%                | [75.1%, 83.3%]  |
+| Shivajinagar |       153 | 69.3%                | [61.6%, 76.0%]  |
+| Undri        |       296 | 83.1%                | [78.4%, 87.0%]  |
+| Viman Nagar  |       294 | 81.6%                | [76.8%, 85.6%]  |
+| Wakad        |       426 | 82.2%                | [78.2%, 85.5%]  |
+
+### Residual Predictability Audit (`src/check_residuals.py`)
+- Diagnostic Random Forest OOB R² fitted to leftover V2 nested OOF residuals: **`-0.0163`** (`price_lakh`) and **`-0.0127`** (`sold_30d`).
+- **Scientific Interpretation:** Negative OOB R² establishes that the tested non-linear residual model did not extract additional signal over zero-residual prediction on these features; it does not mathematically prove an absolute Bayes-optimal noise ceiling.
+<!-- V2_SYNC_END -->
