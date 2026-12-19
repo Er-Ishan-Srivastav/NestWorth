@@ -292,7 +292,7 @@ def make_gauge_chart(prob_pct, threshold_pct):
 
 
 def plot_styled(fig):
-    st.plotly_chart(fig, use_container_width=True, config={"displayModeBar": False})
+    st.plotly_chart(fig, width="stretch", config={"displayModeBar": False})
 
 
 bundle = load_bundle()
@@ -321,7 +321,7 @@ st.markdown(
 p_cols = st.columns([1.3, 1, 1, 1])
 p_cols[0].markdown("<div style='padding-top:0.45rem; color:#94A3B8; font-size:0.86rem; font-weight:600;'>⚡ QUICK DEMO SCENARIOS</div>", unsafe_allow_html=True)
 for idx, (pkey, pdata) in enumerate(PRESETS.items(), start=1):
-    if p_cols[idx].button(pdata["label"], key=f"btn_{pkey}", use_container_width=True):
+    if p_cols[idx].button(pdata["label"], key=f"btn_{pkey}", width="stretch"):
         apply_preset(pkey)
         st.rerun()
 
@@ -586,4 +586,4 @@ with tab3:
             "delta_per_1_bhk": "+1 BHK",
             "delta_per_1_km_metro": "+1 km Metro",
         })
-        st.dataframe(display_wf, use_container_width=True, hide_index=True, height=430)
+        st.dataframe(display_wf, width="stretch", hide_index=True, height=430)
