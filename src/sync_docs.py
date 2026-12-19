@@ -237,7 +237,7 @@ An end-to-end, leak-free dual-target machine learning pipeline powering NestWort
 # 1. Create and activate virtual environment
 python -m venv .venv
 source .venv/Scripts/activate          # Windows Git Bash / UCRT64
-# .\.venv\Scripts\Activate.ps1         # Windows PowerShell
+# .\\.venv\\Scripts\\Activate.ps1         # Windows PowerShell
 
 # 2. Install dependencies (or use requirements-lock.txt for exact tested pins)
 pip install -r requirements.txt

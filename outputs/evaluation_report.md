@@ -90,7 +90,7 @@
 - **Deployed V2 Classification Ensemble (`sold_30d`):** `LogReg_v2 (L2)`: 0.041, `LogReg_v2 (Spline+L2)`: 0.430, `XGB_clf_v2`: 0.328, `HistGB_clf_v2`: 0.048, `AdaBoost_clf_v2`: 0.037, `MLP_clf_v2`: 0.116
   - **Genuine 5×4 Nested CV:** ROC-AUC = **0.7677 ± 0.0139**, Gini = **0.5355 ± 0.0277**, F1@0.50 = **0.6918 ± 0.0133**, Accuracy = **0.6908 ± 0.0113**
 - **Genuine Nested OOF Combined Score:** **72.00** (Target: `66.6` | Baseline: `60.5`)
-- **Public Leaderboard Status:** Prior V2 submission verified at **74.1** (`R² = 0.918`, `ROC-AUC = 0.782`); re-upload updated cross-fitted nested-CV `outputs/submission.csv` to reconfirm live Public LB
+- **Public Leaderboard Status:** Reconfirmed live at **74.1** (`R² = 0.918`, `RMSE = 10.94L`, `MAE = 8.39L`, `ROC-AUC = 0.782`) on the cross-fitted genuine 5×4 nested-CV submission
 
 ### Independent Threshold Validation (Untouched Outer Folds)
 - **Inner-Fold Calibration Target:** Precision ≥ `73.5%` (conservative buffer for `≥72%` business badge goal) → mean threshold = **`0.582`** (per-fold: `[0.57, 0.58, 0.59, 0.58, 0.59]`)

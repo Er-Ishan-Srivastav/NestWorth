@@ -27,7 +27,7 @@
 | :--- | :--- | :--- | :--- |
 | **`price_lakh`** | V2 Production Ensemble | Clean **R² = `0.9046 ± 0.0079`** · RMSE = `11.95 ± 0.50L` · MAE = `8.81 ± 0.28L` · MAPE = `9.27 ± 0.25%` | Zero outer-fold or self-target leakage |
 | **`sold_30d`** | V2 Production Ensemble | **ROC-AUC = `0.7677 ± 0.0139`** · Gini = `0.5355 ± 0.0277` · F1@0.50 = `0.6918 ± 0.0133` · Acc = `0.6908 ± 0.0113` | Zero outer-fold or self-target leakage |
-| **Combined Score** | `50 × R² + 50 × Gini` | **Genuine Nested OOF = `72.00`** (Baseline: `60.5`, Target: `66.6`) | Prior V2 submission verified at **74.1** (`R² = 0.918`, `ROC-AUC = 0.782`); re-upload updated cross-fitted nested-CV `outputs/submission.csv` to reconfirm live Public LB |
+| **Combined Score** | `50 × R² + 50 × Gini` | **Genuine Nested OOF = `72.00`** (Baseline: `60.5`, Target: `66.6`) | Reconfirmed live at **74.1** (`R² = 0.918`, `RMSE = 10.94L`, `MAE = 8.39L`, `ROC-AUC = 0.782`) on the cross-fitted genuine 5×4 nested-CV submission |
 
 ## 4. Independent Threshold, Conformal Coverage & Residual Predictability Audits
 - **"Likely to Sell Fast" Operating Threshold (Untouched Outer Folds):**

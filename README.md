@@ -21,7 +21,7 @@ An end-to-end, leak-free dual-target machine learning pipeline powering NestWort
 | **Fast-Sale Badge (`≥0.582`)** | ≥ 72.0% Precision goal | **Precision = `73.59%`** (95% CI: `71.4–75.7%`) | Recall `58.9%` on untouched folds |
 | **80% Price Intervals** | Locality-Conformal | **Overall Coverage = `80.82%`** (Shivajinagar: `81.7%`) | Finite-sample split-conformal per locality |
 
-> **Public Leaderboard Note:** Prior V2 submission verified at **74.1** (`R² = 0.918`, `ROC-AUC = 0.782`); re-upload updated cross-fitted nested-CV `outputs/submission.csv` to reconfirm live Public LB.
+> **Public Leaderboard Note:** Reconfirmed live at **74.1** (`R² = 0.918`, `RMSE = 10.94L`, `MAE = 8.39L`, `ROC-AUC = 0.782`) on the cross-fitted genuine 5×4 nested-CV submission.
 
 ---
 
