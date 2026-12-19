@@ -1,6 +1,8 @@
-import nbformat as nbf
 from pathlib import Path
+import nbformat as nbf
+from nbclient import NotebookClient
 
+ROOT = Path.cwd().resolve()
 nb = nbf.v4.new_notebook()
 
 cells = [
@@ -9,13 +11,16 @@ cells = [
         "**Case Study:** Predict flat resale price (`price_lakh`, regression) and 30-day quick sale (`sold_30d`, classification) across 12 Pune localities (`4,000` training rows, `1,500` test rows)."
     ),
     nbf.v4.new_code_cell(
+        "from pathlib import Path\n"
         "import numpy as np\n"
         "import pandas as pd\n"
         "import matplotlib.pyplot as plt\n"
         "import seaborn as sns\n\n"
         "sns.set_theme(style='whitegrid')\n"
-        "train = pd.read_csv('data/train.csv' if __import__('os').path.exists('data/train.csv') else '../data/train.csv')\n"
-        "test = pd.read_csv('data/test.csv' if __import__('os').path.exists('data/test.csv') else '../data/test.csv')\n"
+        "DATA_DIR = next(p / 'data' for p in [Path.cwd(), *Path.cwd().parents] if (p / 'data' / 'train.csv').exists())\n"
+        "train = pd.read_csv(DATA_DIR / 'train.csv')\n"
+        "test = pd.read_csv(DATA_DIR / 'test.csv')\n"
+        "print(f'Loaded from: {DATA_DIR}')\n"
         "print(f'Train shape: {train.shape} | Test shape: {test.shape}')\n"
         "train.head()"
     ),
@@ -54,7 +59,7 @@ cells = [
         "log_skew = np.log1p(train['price_lakh']).skew()\n"
         "class_bal = train['sold_30d'].value_counts(normalize=True).mul(100).round(2)\n"
         "print(f'price_lakh -> mean={train[\"price_lakh\"].mean():.2f}, median={train[\"price_lakh\"].median():.2f}, raw_skew={raw_skew:.3f}, log1p_skew={log_skew:.3f}')\n"
-        "print('sold_30d class balance (%):\\n', class_bal.to_dict())\n\n"
+        "print('sold_30d class balance (%):', class_bal.to_dict())\n\n"
         "fig, axes = plt.subplots(1, 3, figsize=(16, 4.5))\n"
         "sns.histplot(train['price_lakh'], kde=True, ax=axes[0], color='#4f46e5')\n"
         "axes[0].set_title(f'Raw price_lakh (skew={raw_skew:.2f})')\n"
@@ -104,18 +109,21 @@ cells = [
     nbf.v4.new_markdown_cell(
         "## 6. Key Written Insights (Data Quality & Business Takeaways)\n\n"
         "1. **Targeted Missingness (`school_rating` only):** Exactly `264` rows in train (`6.60%`) and `101` rows in test (`6.73%`) lack `school_rating`; all other 15 feature columns have zero nulls. Missingness spans all 12 localities (`4.5%` in Hinjewadi to `9.2%` in Baner), so we impute `school_rating` using **training-fold locality medians** plus a binary `school_rating_missing` indicator.\n"
-        "2. **10× Area Entry Typos in Training Data:** `21` training listings have `area_sqft > 3.5×` their BHK median (up to `23,860` sq ft for regular 2–3 BHK flats), whereas `test.csv` contains `0` such typos (`max = 2,507` sq ft). Fixing these inside a custom fold-fitted transformer (`area / 10` + `area_typo_flag`) prevents extreme leverage distortion in linear and neural models.\n"
-        "3. **Right-Skewed Prices Justify Log-Target Modeling:** `price_lakh` ranges from ₹24.8L to ₹451.1L (`mean = ₹97.3L` vs `median = ₹90.6L`), with heavy right skew across localities (up to `2.97` in Pimpri and `2.26` in Wakad). Applying `log1p(price_lakh)` stabilizes variance and substantially lowers skewness, making raw-vs-log target comparison essential in Stage 3.\n"
+        "2. **10x Area Entry Typos in Training Data:** `21` training listings have `area_sqft > 3.5x` their BHK median (up to `23,860` sq ft for regular 2–3 BHK flats), whereas `test.csv` contains `0` such typos (`max = 2,507` sq ft). Fixing these inside a custom fold-fitted transformer (`area / 10` + `area_typo_flag`) prevents extreme leverage distortion in linear and neural models.\n"
+        "3. **Right-Skewed Prices Justify Log-Target Modeling:** `price_lakh` ranges from 24.8L to 451.1L (`mean = 97.3L` vs `median = 90.6L`), with heavy right skew across localities (up to `2.97` in Pimpri and `2.26` in Wakad). Applying `log1p(price_lakh)` stabilizes variance and substantially lowers skewness, making raw-vs-log target comparison essential in Stage 3.\n"
         "4. **Near-Balanced Classification Target:** `sold_30d` is almost perfectly balanced (`49.35%` sold within 30 days vs `50.65%` unsold), meaning ROC-AUC and F1 are directly informative without synthetic oversampling, and the decision threshold can be tuned cleanly around `0.50` for business precision/recall trade-offs.\n"
-        "5. **Sharp Two-Tier Liquidity Split Across Pune Localities:** High-ticket central/western areas (Shivajinagar, Viman Nagar, Baner, Aundh, Kothrud, Kharadi; median ₹101–118L) close slowly (`32%–38%` sold in 30 days), whereas affordable IT-corridor and southern suburbs (Hinjewadi, Wakad, Hadapsar, Katraj, Pimpri, Undri; median ₹65–94L) move nearly twice as fast (`57%–64%`). Locality-tier interactions are therefore critical for `sold_30d`.\n"
-        "6. **Furnishing & Builder Grade Drive Quick Sales:** Furnished flats sell within 30 days `63.4%` of the time (vs `45.0%` Semi-furnished and `46.8%` Unfurnished), and Grade-A builder flats sell `59.3%` of the time (vs `46.0%` for Grade B and C) while also commanding a ~₹20L price premium over Grade C.\n"
+        "5. **Sharp Two-Tier Liquidity Split Across Pune Localities:** High-ticket central/western areas (Shivajinagar, Viman Nagar, Baner, Aundh, Kothrud, Kharadi; median 101–118L) close slowly (`32%–38%` sold in 30 days), whereas affordable IT-corridor and southern suburbs (Hinjewadi, Wakad, Hadapsar, Katraj, Pimpri, Undri; median 65–94L) move nearly twice as fast (`57%–64%`). Locality-tier interactions are therefore critical for `sold_30d`.\n"
+        "6. **Furnishing & Builder Grade Drive Quick Sales:** Furnished flats sell within 30 days `63.4%` of the time (vs `45.0%` Semi-furnished and `46.8%` Unfurnished), and Grade-A builder flats sell `59.3%` of the time (vs `46.0%` for Grade B and C) while also commanding a ~20L price premium over Grade C.\n"
         "7. **Divergent Feature Drivers Across the Two Targets:** Property price is dominated by size (`area_sqft_clean`, `bhk`, `bathrooms`) and locality rate per sq ft, whereas 30-day liquidity is driven by affordability, `amenities_score` (`+0.154`), `furnishing`, `builder_grade`, lower `age_years` (`-0.105`), and proximity to metro (`-0.063`). `facing` has minimal standalone effect (`47%–51%`)."
     ),
 ]
 
 nb["cells"] = cells
-out_path = Path("notebooks/01_eda.ipynb")
+client = NotebookClient(nb, timeout=180, resources={"metadata": {"path": str(ROOT)}})
+client.execute()
+
+out_path = ROOT / "notebooks" / "01_eda.ipynb"
 out_path.parent.mkdir(parents=True, exist_ok=True)
 with open(out_path, "w", encoding="utf-8") as f:
     nbf.write(nb, f)
-print(f"Created {out_path}")
+print(f"Executed and saved {out_path} ({out_path.stat().st_size // 1024} KB)")
