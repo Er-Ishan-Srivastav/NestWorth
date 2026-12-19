@@ -371,7 +371,8 @@ input_df = pd.DataFrame([{
 
 # --- Live Ensemble Inference ---
 pred_price = float(predict_reg_ensemble(bundle, input_df)[0])
-band = pred_price * bundle["interval_80_rel_pct"]
+loc_rel_pct = bundle.get("locality_q80_rel", {}).get(locality, bundle["interval_80_rel_pct"])
+band = pred_price * loc_rel_pct
 low_p, high_p = max(10.0, pred_price - band), pred_price + band
 ppsf = int((pred_price * 1e5) / area_sqft)
 
@@ -388,7 +389,7 @@ with k1:
         <div class="kpi-card">
           <div class="kpi-label">Estimated Fair Market Price</div>
           <div class="kpi-value">₹{pred_price:.1f} Lakh</div>
-          <div class="kpi-sub">Empirical 80% Range: <b>₹{low_p:.1f}L – ₹{high_p:.1f}L</b> (±₹{band:.1f}L · {locality} CV cov: {bundle.get("interval_audit", {}).get("by_locality", {}).get(locality, {}).get("coverage", 0.8)*100:.0f}%)</div>
+          <div class="kpi-sub">Locality-Conformal 80% Range (±{loc_rel_pct*100:.1f}%): <b>₹{low_p:.1f}L – ₹{high_p:.1f}L</b> (±₹{band:.1f}L · {locality} nested CV cov: {bundle.get("interval_audit", {}).get("by_locality", {}).get(locality, {}).get("coverage", 0.8)*100:.1f}%)</div>
           <div class="kpi-sub" style="color:#818CF8; font-weight:600;">Implied Rate: ₹{ppsf:,} / sq ft · {locality}</div>
         </div>
         """,

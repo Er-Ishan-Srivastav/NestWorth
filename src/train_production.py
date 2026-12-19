@@ -1,7 +1,8 @@
 """
-Trains the V2 production ensembles on full training data using the exact nested-CV
-weights, threshold, and empirical interval saved by src/optimize_lb.py (single source
-of truth — fails loudly if prerequisite validation artifacts are missing).
+Trains the V2 production ensembles on full training data using:
+- Cross-fitted target encoding on training rows (zero self-target leakage)
+- Exact genuine nested-CV weights, threshold, and locality-conditional conformal
+  80% bands loaded from outputs/results/v2_validation_audit.json (fails loudly if missing).
 """
 import json
 import joblib
@@ -150,17 +151,19 @@ def compute_locality_what_if(bundle, X_clean):
 
 
 def train_and_save_production():
-    # Fail loudly if nested-CV validation audit is missing (prevents silent fallback / stale parameters)
     audit_path = RESULTS_DIR / "v2_validation_audit.json"
     if not audit_path.exists():
         raise FileNotFoundError(
             f"Missing prerequisite {audit_path}. Run `python -m src.optimize_lb` before training production bundle."
         )
     audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    if audit.get("validation_protocol") != "genuine_nested_cv_5x4_with_cross_fitted_te":
+        raise ValueError("Stale validation audit detected; re-run `python -m src.optimize_lb` first.")
 
     reg_weights = audit["reg_weights"]
     clf_weights = audit["clf_weights"]
     rel_band_pct = float(audit["interval_audit"]["mean_q80_rel"])
+    loc_q80_rel = audit["interval_audit"]["locality_q80_rel"]
     fast_th = float(audit["threshold_audit"]["mean_threshold"])
 
     _, _, X, y_reg, y_clf, _ = load_data()
@@ -169,9 +172,11 @@ def train_and_save_production():
     clean_mask = (X["area_sqft"] <= 3.5 * X["bhk"].map(bhk_med)).values
     X_clean, y_reg_clean = X.iloc[clean_mask].copy(), y_reg[clean_mask]
 
-    eng = EnhancedDomainEngineer(smoothing=5.0).fit(X, price_lakh=y_reg)
-    df_clean = eng.transform(X_clean)
-    df_full = eng.transform(X)
+    # Cross-fitted target encoding on full training set (zero self-target leakage);
+    # self is fitted on full X for future live inference in app/app.py
+    eng = EnhancedDomainEngineer(smoothing=5.0)
+    df_full = eng.fit_transform_oof(X, y_reg, y_clf, n_splits=5, seed=SEED)
+    df_clean = df_full.iloc[clean_mask]
 
     # 1. Regression V2 Ensemble
     ct_poly_clean = _build_poly_ct().fit(df_clean)
@@ -191,7 +196,7 @@ def train_and_save_production():
     reg_xgb = XGBRegressor(
         n_estimators=550, max_depth=3, learning_rate=0.03, subsample=0.8,
         colsample_bytree=0.75, min_child_weight=4, reg_lambda=4.0, reg_alpha=0.5,
-        random_state=SEED, n_jobs=-1
+        tree_method="hist", random_state=SEED, n_jobs=-1
     ).fit(X_tc, y_reg_clean)
     reg_hgb = HistGradientBoostingRegressor(
         max_iter=350, max_depth=4, learning_rate=0.035, min_samples_leaf=15,
@@ -204,7 +209,7 @@ def train_and_save_production():
         early_stopping=True, max_iter=300, random_state=SEED
     ).fit(ct_scale_clean.transform(df_clean), y_reg_clean)
 
-    # 2. Classification V2 Ensemble (all 6 base models persisted to match nested weights cleanly)
+    # 2. Classification V2 Ensemble
     ct_clf_scale = _build_tree_ct(scale=True).fit(df_full)
     X_cs = ct_clf_scale.transform(df_full)
     clf_lr = LogisticRegression(max_iter=2000).fit(X_cs, y_clf)
@@ -221,7 +226,7 @@ def train_and_save_production():
     clf_xgb = XGBClassifier(
         n_estimators=320, max_depth=2, learning_rate=0.04, subsample=0.8,
         colsample_bytree=0.7, min_child_weight=5, reg_lambda=4.0, reg_alpha=0.5,
-        random_state=SEED, n_jobs=-1
+        tree_method="hist", random_state=SEED, n_jobs=-1
     ).fit(X_cf, y_clf)
     clf_hgb = HistGradientBoostingClassifier(
         max_iter=220, max_depth=3, learning_rate=0.035, min_samples_leaf=25,
@@ -235,7 +240,7 @@ def train_and_save_production():
     bg_sample = X_clean.sample(n=40, random_state=SEED).reset_index(drop=True)
 
     bundle = {
-        "version": "v2-nested-cv",
+        "version": "v2-genuine-nested-5x4",
         "engineer": eng,
         "reg_weights": reg_weights,
         "ct_poly_clean": ct_poly_clean, "loc_ohe_clean": loc_ohe_clean, "reg_poly_clean": reg_poly_clean,
@@ -249,6 +254,7 @@ def train_and_save_production():
         "fast_sale_threshold": fast_th,
         "threshold_audit": audit["threshold_audit"],
         "interval_80_rel_pct": rel_band_pct,
+        "locality_q80_rel": loc_q80_rel,
         "interval_audit": audit["interval_audit"],
         "background_sample": bg_sample,
         "localities": sorted(X["locality"].unique().tolist()),
@@ -273,12 +279,12 @@ def train_and_save_production():
     }])
     demo_price = float(predict_reg_ensemble(bundle, demo_row)[0])
     demo_prob = float(predict_clf_ensemble(bundle, demo_row)[0])
-    demo_band = demo_price * rel_band_pct
+    demo_band = demo_price * loc_q80_rel["Baner"]
 
-    print("=== PRODUCTION V2 ARTIFACT SAVED (SYNCED TO NESTED-CV AUDIT) ===")
-    print(f"File          : {out_file} ({out_file.stat().st_size / 1024:.1f} KB)")
-    print(f"80% Band (±%) : ±{rel_band_pct * 100:.2f}% | Fast-Sale Threshold: {fast_th:.3f}")
-    print(f"Demo Story    : Baner | 2 BHK | 950 sq ft | 8 yrs | Semi-furnished")
+    print("=== PRODUCTION V2 ARTIFACT SAVED (GENUINE 5x4 NESTED + CROSS-FITTED TE) ===")
+    print(f"File           : {out_file} ({out_file.stat().st_size / 1024:.1f} KB)")
+    print(f"Baner 80% Band : ±{loc_q80_rel['Baner']*100:.2f}% | Shivajinagar Band: ±{loc_q80_rel['Shivajinagar']*100:.2f}% | Threshold: {fast_th:.3f}")
+    print(f"Demo Story     : Baner | 2 BHK | 950 sq ft | 8 yrs | Semi-furnished")
     print(f"  -> Fair Price    : ₹{demo_price:.1f} Lakh (±₹{demo_band:.1f}L)")
     print(f"  -> 30d Sell Prob : {demo_prob * 100:.1f}%")
 

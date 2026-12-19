@@ -1,6 +1,6 @@
 Task,Stage,Model,RMSE,MAE,R2,Accuracy,Precision,Recall,F1,ROC_AUC
-Regression (price_lakh),"7b_V2_Deployed (Nested CV, Clean)",V2 Production Ensemble (Poly2+LocInter + XGB + HistGB + MLP),11.93 ± 0.52,8.80 ± 0.29,0.9050 ± 0.0080,—,—,—,—,—
-Classification (sold_30d),7b_V2_Deployed (Nested CV),V2 Production Ensemble (LogReg + Spline + XGB + HistGB),—,—,—,0.6930 ± 0.0112,0.6848 ± 0.0087,0.7001 ± 0.0219,0.6923 ± 0.0139,0.7680 ± 0.0139
+Regression (price_lakh),"7b_V2_Deployed (Genuine 5x4 Nested CV, Clean)",V2 Production Ensemble (Cross-Fitted TE: Poly2+LocInter + XGB + HistGB + MLP),11.95 ± 0.50,8.81 ± 0.28,0.9046 ± 0.0079,—,—,—,—,—
+Classification (sold_30d),7b_V2_Deployed (Genuine 5x4 Nested CV),V2 Production Ensemble (Cross-Fitted TE: LogReg + Spline + XGB + HistGB),—,—,—,0.6908 ± 0.0113,0.6805 ± 0.0101,0.7037 ± 0.0204,0.6918 ± 0.0133,0.7677 ± 0.0139
 Regression (price_lakh),7_Final_Ensemble,Final Ensemble (Poly2 + XGB + Ridge),12.67 ± 1.06,9.06 ± 0.44,0.9053 ± 0.0084,—,—,—,—,—
 Regression (price_lakh),3_Regression,Polynomial deg=2 (raw),12.85 ± 0.86,9.35 ± 0.39,0.9026 ± 0.0056,—,—,—,—,—
 Regression (price_lakh),5_Boosting,XGBRegressor (tuned+ES),13.39 ± 1.44,9.29 ± 0.54,0.8943 ± 0.0141,—,—,—,—,—
